@@ -1,0 +1,12 @@
+<resources>
+    <!-- Tema base: sin barra de título (el launcher ocupa toda la pantalla) -->
+    <style name="Theme.LauncherDemo" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowBackground">@color/fondo_launcher</item>
+        <item name="android:statusBarColor">@color/fondo_launcher</item>
+        <item name="android:navigationBarColor">@color/fondo_launcher</item>
+        <item name="colorPrimary">@color/acento</item>
+        <item name="colorPrimaryVariant">@color/acento</item>
+        <item name="colorOnPrimary">@color/texto_principal</item>
+    </style>
+</resources>

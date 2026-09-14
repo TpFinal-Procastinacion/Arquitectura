@@ -1,0 +1,46 @@
+// build.gradle nivel APP
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.ipm.launcherdemo'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.ipm.launcherdemo"
+        minSdk 26          // Android 8.0 — mínimo para UsageStatsManager moderno
+        targetSdk 34
+        versionCode 1
+        versionName "1.0-demo"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
+
+dependencies {
+    // AppCompat — necesario para AppCompatActivity y el tema NoActionBar
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+
+    // Material Design (incluye BottomSheetBehavior)
+    implementation 'com.google.android.material:material:1.12.0'
+
+    // CoordinatorLayout — requerido por BottomSheetBehavior
+    implementation 'androidx.coordinatorlayout:coordinatorlayout:1.2.0'
+
+    // ConstraintLayout (por si se necesita después)
+    implementation 'androidx.constraintlayout:constraintlayout:2.2.0'
+
+    // RecyclerView — grilla de apps instaladas
+    implementation 'androidx.recyclerview:recyclerview:1.3.2'
+}

@@ -1,0 +1,137 @@
+/constitution
+
+Redactá la Constitución del proyecto "App Anti-Procrastinación" (TP Final de
+Arquitectura de Software, Instituto Politécnico Modelo, equipo de 8 integrantes).
+Todo el documento debe estar en español.
+
+CONTEXTO DE NEGOCIO
+Es una app Android nativa que reemplaza el Launcher del teléfono y resuelve tres
+problemas relacionados con la procrastinación digital:
+1. Bloqueo progresivo de redes sociales (3 niveles escalables: Blando → Insistente
+   → Estricto, con overlays cada vez más invasivos, y un "pase de emergencia"
+   semanal validado en servidor).
+2. Tareas y sesiones de foco: completar sesiones de foco cronometradas "gana"
+   minutos extra de uso de redes sociales según un ratio configurable.
+3. Competencia social grupal: grupos de amigos compiten por un ranking en tiempo
+   real y completan desafíos predefinidos por la app (catálogo fijo, no creados
+   por el usuario) para sumar puntos.
+Hay un segundo tipo de usuario, el administrador de la plataforma, que solo ve un
+Panel Admin interno con estadísticas globales — nunca es el usuario final.
+Alcance v1: solo Android (no iOS), distribución por APK directo (no Google Play).
+La filosofía del producto es que usar el teléfono sea INCÓMODO mientras hay tareas
+pendientes, no imposible; la fricción escala pero nunca sorprende (el usuario fue
+avisado en el onboarding), y los mensajes ante una racha rota son de
+acompañamiento, no punitivos.
+
+STACK TECNOLÓGICO EXACTO (decisiones ya cerradas, no se renegocian sin pedirlo
+explícitamente)
+- App: Java nativo (Android Studio), NO Kotlin, NO Flutter, NO React Native.
+  minSdk 26 (Android 8.0), targetSdk/compileSdk 34, Gradle Groovy DSL.
+- DB local: Room 2.6.x (SQLite) — tablas tasks, focus_sessions, app_usage,
+  config (clave-valor), permissions_state, ranking_cache, challenges_cache.
+- Motor de bloqueo: AccessibilityService (detección de app en primer plano en
+  tiempo real) + UsageStatsManager (medición agregada de minutos) +
+  WindowManager/SYSTEM_ALERT_WINDOW (overlays) + ForegroundService obligatorio.
+- Firebase (Google, no lo programamos): Authentication (login/registro),
+  Firestore (ranking, grupos, desafíos en tiempo real vía addSnapshotListener),
+  Cloud Messaging FCM (push).
+- Backend propio: Java + Spring Boot, valida JWT de Firebase en cada request,
+  escribe en Firestore, expone API REST de grupos/ranking/desafíos.
+- Broker de mensajes: RabbitMQ (elegido sobre Redis Pub/Sub por persistencia de
+  mensajes, y sobre Kafka por ser innecesariamente complejo para este volumen).
+- Módulo de notificaciones push: Java + Spring Boot usando el SDK firebase-admin
+  para Java, consumidor de RabbitMQ. IMPORTANTE: NO es Node.js — esa alternativa
+  fue evaluada y descartada explícitamente a favor de mantener todo el backend
+  en un solo lenguaje (Java).
+- Hosting backend: Railway.
+- Panel Admin: Python (Data Transformer ETL nocturno, cron ~03:00) + PostgreSQL
+  (tablas dim_users, fact_user_groups, fact_challenges, fact_app_usage) +
+  FastAPI (Módulo de Reportes) + React (Panel Web), uso exclusivo interno.
+
+CONVENCIONES DE CÓDIGO Y NOMENCLATURA (ya en uso en el prototipo launcher-demo/,
+deben mantenerse, no reemplazarse por un estilo "más estándar")
+- Clases/interfaces Java: PascalCase en inglés (MainActivity, AppAdapter).
+- Métodos y variables: camelCase; los nombres de dominio de negocio van en
+  español (configurarGrillaApps, verificarLauncherPredeterminado, tvHora); los
+  nombres que son tipos/APIs de Android se mantienen como los expone el SDK
+  (context, pm, onCreate, onResume).
+- IDs de vistas XML: prefijo por tipo de widget + nombre en español (tvHora,
+  ivIconoApp, recyclerApps).
+- Recursos XML (colores, strings): snake_case en español, describiendo el rol
+  visual, no el valor literal (fondo_launcher, texto_principal, acento).
+- Comentarios en español, solo para explicar el POR QUÉ, nunca el qué.
+- Constantes: UPPER_SNAKE_CASE.
+- Paquete raíz acordado: com.grupox.antiprocrastinacion (el prototipo usa
+  com.ipm.launcherdemo como placeholder, pendiente de migrar).
+- Timestamps en Room: INTEGER epoch ms, salvo usage_date que es TEXT
+  "YYYY-MM-DD" por legibilidad y orden lexicográfico.
+- Ajustes nuevos van como filas en la tabla config (clave-valor), nunca como
+  columnas nuevas, para evitar migraciones de Room por cada preferencia.
+- Python: PEP 8, snake_case/PascalCase estándar. ETL idempotente (upsert),
+  nunca inventa datos ausentes (NULL si no está en Firestore).
+
+REGLAS DE ARQUITECTURA
+- 4 capas que no se colapsan ni se saltan: App Android ↔ (SDKs oficiales) ↔
+  Firebase / Backend propio / — y Backend → RabbitMQ → Módulo de Notificaciones
+  → FCM; el Panel Admin solo lee de PostgreSQL vía el Módulo de Reportes, nunca
+  de Firestore en tiempo real.
+- Todo lo personal (tareas, sesiones de foco, motor de bloqueo, notificaciones
+  locales, configuración, estadísticas del día) DEBE funcionar 100% offline,
+  siempre. Solo lo social (ranking, grupos, push) depende de internet y debe
+  degradar mostrando la última caché local (ranking_cache/challenges_cache) con
+  un banner: "Sin conexión — mostrando datos del [fecha/hora del último sync]".
+- Un desafío con modo estricto obligatorio fuerza el Nivel 3 incluso sin
+  conexión, leyendo la caché local — no depende de Firestore en el momento.
+- Estructura de directorios objetivo (a converger desde el estado actual):
+  /app (Android, evoluciona desde launcher-demo/), /backend (Spring Boot +
+  módulo de notificaciones), /admin/{etl,reports-api,web}, /specs (specs de
+  Spec Kit), /Documentos y /ModeloDeDatos como documentación viva que se
+  actualiza junto con el código.
+- Equipo dividido en 4 áreas de propiedad: A) App/Java (3 personas), B) API/Java
+  (2 personas), C) Notificaciones+Admin (2 personas), D) Firebase/Integración/QA
+  (1 persona). Las specs deben declarar a qué área pertenecen.
+
+MANEJO DE LÓGICA, ERRORES Y TESTING
+- Seguridad anti-trampa: cualquier contador que pueda usarse para hacer trampa
+  (ej. pase de emergencia semanal) se valida SIEMPRE en el servidor, nunca solo
+  en el celular.
+- Contraseñas: nunca las maneja ni almacena el equipo, es responsabilidad
+  exclusiva de Firebase Auth.
+- Datos demográficos opcionales (género, edad, país): nunca se inventan, se
+  guardan NULL en toda la cadena si el usuario no los completó.
+- Backend: respuestas de error JSON consistentes, códigos HTTP semánticos
+  (401/403/404/422/500), nunca exponer stack traces al cliente, validación de
+  JWT centralizada en un único punto (no repetida por controller).
+- RabbitMQ: ACK solo tras procesamiento exitoso; un mensaje nunca se pierde
+  silenciosamente si el consumidor falla.
+- App Android: verificar permisos especiales explícitamente antes de usar la
+  API dependiente (nunca asumir que ya están concedidos); fallos de red
+  degradan a caché local, no a pantalla de error bloqueante.
+- Testing: dispositivos físicos obligatorios para todo lo que dependa de
+  AccessibilityService/UsageStatsManager/SYSTEM_ALERT_WINDOW (los emuladores no
+  los reproducen fielmente); probar en al menos 2 marcas de fabricante distintas
+  por las capas de personalización (Samsung, Xiaomi). Backend: JUnit para
+  lógica de ranking/desafíos + tests de integración de endpoints incluyendo el
+  caso de JWT inválido → 401. ETL: test de idempotencia (correr dos veces no
+  duplica filas). No introducir frameworks de testing nuevos sin necesidad real.
+
+CÓMO DEBEN TRABAJAR LOS AGENTES DE IA BAJO SPEC KIT EN ESTE REPO
+- Esta Constitución tiene prioridad sobre cualquier pedido puntual que la
+  contradiga; si hay conflicto, señalarlo antes de proceder.
+- Flujo obligatorio para features no triviales: /constitution → /specify →
+  /clarify → /plan (con "Constitution Check" antes de pasar a tareas) →
+  /tasks (desglosadas por área de propiedad A/B/C/D) → /implement. No se
+  implementa lógica de negocio nueva sin spec+plan previos.
+- Decisiones cerradas que NO se pueden reabrir sin pedido explícito del equipo:
+  solo Android (no iOS), Java nativo (no Kotlin/Flutter), RabbitMQ como broker,
+  APK directo (no Play Store), módulo de notificaciones en Java/Spring Boot
+  (no Node.js).
+- Toda spec que toque un modelo de datos debe actualizar el archivo
+  correspondiente en ModeloDeDatos/ (Room, Firestore o PostgreSQL) como parte
+  del mismo cambio, no después.
+- Toda spec debe declarar explícitamente su comportamiento offline.
+- Seguir las convenciones de nomenclatura ya existentes en el código (sección
+  anterior), no imponer un estilo distinto.
+- Incluir gobernanza: versionado semántico de la propia Constitución
+  (MAJOR/MINOR/PATCH), proceso de enmienda por escrito (no decisiones técnicas
+  importantes solo por chat), fecha de ratificación y de última modificación.

@@ -1,0 +1,10 @@
+#Thu Aug 13 14:48:19 ART 2026
+base.0=/home/Alumno26.HERMOSILLA.Maximo@ipm.edu.ar/Escritorio/TrabajosPracticos/Arquitectura-TP-Final/launcher-demo/app/build/intermediates/dex/debug/mergeExtDexDebug/classes.dex
+base.1=/home/Alumno26.HERMOSILLA.Maximo@ipm.edu.ar/Escritorio/TrabajosPracticos/Arquitectura-TP-Final/launcher-demo/app/build/intermediates/dex/debug/mergeProjectDexDebug/0/classes.dex
+base.2=/home/Alumno26.HERMOSILLA.Maximo@ipm.edu.ar/Escritorio/TrabajosPracticos/Arquitectura-TP-Final/launcher-demo/app/build/intermediates/dex/debug/mergeProjectDexDebug/3/classes.dex
+path.0=classes.dex
+path.1=0/classes.dex
+path.2=3/classes.dex
+renamed.0=classes.dex
+renamed.1=classes2.dex
+renamed.2=classes3.dex

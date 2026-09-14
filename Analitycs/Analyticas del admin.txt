@@ -1,0 +1,16 @@
+cuantos usuarios hay registrados,
+cuantos usuarios activos con la app en esta semana,
+promedio de tiempo en pantalla de los usuarios,
+promedio de cantidad competencias de todos los usuarios,
+cantidad de competencias totales, 
+5 apps con mas promedio de tiempo en pantalla,
+cantidad promedio de tareas por usuario,
+cantidad promedio de tareas realizadas por usuario,
+cantidad de usuarios por dispositivos,
+usuarios por cantidad de tiempo desde que se registraron (grafico barras),
+promedio de edad de los usuarios,
+promedio de desafios completados por usuario,
+porcentaje de usuarios por genero,
+porcentaje de usuarios por pais.
+
+

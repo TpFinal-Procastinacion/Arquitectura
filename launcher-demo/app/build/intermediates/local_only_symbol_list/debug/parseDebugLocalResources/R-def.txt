@@ -1,0 +1,34 @@
+R_DEF: Internal format may change without notice
+local
+color acento
+color black
+color fondo_launcher
+color purple_200
+color purple_500
+color purple_700
+color teal_200
+color teal_700
+color texto_principal
+color texto_secundario
+color white
+drawable bg_bottom_sheet
+drawable bg_search_bar
+drawable ic_launcher_background
+drawable ic_launcher_foreground
+id bottomSheetApps
+id etBuscarApp
+id ivIconoApp
+id recyclerApps
+id tvFecha
+id tvHora
+id tvNombreApp
+id tvTiempoUso
+layout activity_main
+layout item_app
+mipmap ic_launcher
+mipmap ic_launcher_round
+string app_name
+string boton_prueba
+string hola_mundo
+string subtitulo
+style Theme.LauncherDemo

@@ -1,0 +1,657 @@
+================================================================================
+  APP ANTI-PROCRASTINACIÓN — PLAN TÉCNICO, ORGANIZACIONAL Y DE DESARROLLO
+  Grupo de 8 integrantes · TP Final · Instituto Politécnico Modelo
+  Última actualización: 6 de agosto de 2026
+================================================================================
+
+  ⚠ DECISIONES CERRADAS (no se vuelven a discutir):
+    • Plataforma:   Android únicamente (no iOS en v1)
+    • App:          Java nativo (Android Studio) — no Flutter/no Kotlin
+    • Broker:       RabbitMQ
+    • Distribución: APK directo (no Google Play)
+    Ver justificaciones en PARTE 1 → DECISIONES TÉCNICAS
+
+================================================================================
+
+
+════════════════════════════════════════════════════════════════════════════════
+  PARTE 1 — RESUMEN TÉCNICO DEL SISTEMA
+════════════════════════════════════════════════════════════════════════════════
+
+QUÉ ESTAMOS CONSTRUYENDO
+─────────────────────────
+Una app Android que reemplaza la pantalla de inicio del teléfono (Launcher),
+combinada con un backend propio, Firebase y un sistema de notificaciones push.
+
+La app tiene tres ejes principales:
+  1. Bloqueo y seguimiento de tiempo en redes sociales
+  2. Gestión de tareas y sesiones de foco (con recompensa de tiempo)
+  3. Competencia grupal entre amigos/compañeros de curso
+
+────────────────────────────────────────────────────────────────────────────────
+DECISIONES TÉCNICAS — POR QUÉ KOTLIN NATIVO Y NO FLUTTER
+────────────────────────────────────────────────────────────────────────────────
+
+  Flutter tiene como única ventaja real compartir código entre Android e iOS.
+  Como esta v1 es SOLO ANDROID, esa ventaja no existe.
+
+  Además, las tres funcionalidades más críticas de esta app son APIs de muy
+  bajo nivel de Android que en Flutter igual requieren escribir Kotlin
+  (a través de Platform Channels). Con Kotlin nativo se accede directamente:
+
+  Funcionalidad crítica         Flutter                 Kotlin nativo
+  ─────────────────────────────────────────────────────────────────────
+  Detectar app en primer plano  ⚠ necesita Kotlin igual  ✓ AccessibilityService
+  Overlay de bloqueo            ⚠ necesita Kotlin igual  ✓ WindowManager nativo
+  Medir tiempo por app          ⚠ necesita Kotlin igual  ✓ UsageStatsManager
+  SDK oficial de Firebase       ⚠ wrapper (FlutterFire)  ✓ SDK directo de Google
+  Documentación oficial Google  Parcial                  ✓ Completa
+
+  Conclusión: con Java nativo no hay intermediarios, el SDK de Firebase
+  funciona al 100%, y toda la documentación de los permisos es oficial de Google.
+
+  ⚠ NOTA SOBRE "ANDROID STUDIO":
+  Android Studio es el IDE (el programa para escribir código), NO un lenguaje.
+  Tanto Flutter como Java se desarrollan dentro de Android Studio.
+  Lo que cambia es el LENGUAJE/FRAMEWORK: Java (nativo) vs Flutter (Dart).
+
+────────────────────────────────────────────────────────────────────────────────
+ARQUITECTURA GENERAL — 4 CAPAS
+────────────────────────────────────────────────────────────────────────────────
+
+CAPA 1 — APP (dispositivo Android, Java nativo)
+  → Es un Android Launcher real: reemplaza la pantalla de inicio del teléfono.
+    Al instalarse, Android pregunta "¿Querés usar esta app como launcher?".
+    El usuario la selecciona y puede marcarla como predeterminada.
+    Esto se logra con el Intent android.intent.category.HOME en el AndroidManifest.
+
+  Módulos internos de la app:
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │ LAUNCHER           Pantalla principal del sistema (reemplaza home)      │
+  │ CALENDARIO/TAREAS  Gestión de tareas, usa CalendarContract del sistema  │
+  │ CONFIG             Ajustes de la app + asistente de permisos Android    │
+  │ APPS INSTALADAS    Listado via PackageManager (nativo Android)          │
+  │ MOTOR DE BLOQUEO   AccessibilityService + WindowManager en segundo plano│
+  │ COMPETENCIA        Ranking del grupo, desafíos activos (Firestore)      │
+  │ NOTIFICACIONES     WorkManager (locales/tareas) + FCM (push/social)     │
+  │ DB LOCAL (Room)    ORM oficial Android sobre SQLite                     │
+  └─────────────────────────────────────────────────────────────────────────┘
+
+CAPA 2 — FIREBASE (servicio de Google, no lo desarrollamos nosotros)
+  → Firebase Auth: manejo de usuarios y tokens JWT (login, registro)
+      SDK oficial para Android: com.google.firebase:firebase-auth
+  → Firestore: base de datos en tiempo real para rankings y competencia.
+      SDK oficial para Android: com.google.firebase:firebase-firestore
+      Cuando la API actualiza el ranking, la app lo ve automáticamente
+      sin necesidad de pedir el dato manualmente (addSnapshotListener).
+  → FCM: recepción de notificaciones push sociales del backend.
+      SDK oficial para Android: com.google.firebase:firebase-messaging
+
+CAPA 3 — BACKEND PROPIO (lo desarrollamos nosotros)
+  → API REST (Java · Spring Boot):
+      - Lógica de competencia: crear grupos, unirse, calcular rankings
+      - Valida el token JWT de Firebase en cada request
+      - Escribe resultados en Firestore
+      - Publica eventos en RabbitMQ cuando algo importante pasa
+
+  → RabbitMQ (broker de mensajes):
+      - Recibe eventos de la API (ej: "Usuario A superó a Usuario B")
+      - Los guarda en cola hasta que el módulo de notificaciones los procese
+      - Si el módulo se cae, los mensajes NO se pierden (quedan encolados)
+      - POR QUÉ RABBITMQ:
+          Redis: si el consumidor cae, los mensajes se pierden.
+          Kafka: pensado para millones de msg/seg, overkill para este proyecto.
+          RabbitMQ: punto medio correcto. Colas persistentes, ACKs, simple.
+
+  → Módulo de Notificaciones (Node.js):
+      - Consume mensajes de RabbitMQ
+      - Para cada mensaje, envía un push al dispositivo via Firebase FCM
+      - Usa firebase-admin (SDK oficial de Node.js para FCM)
+
+CAPA 4 — PANEL ADMIN (solo para administradores, no accesible al usuario)
+  → Data Transformer (Python, cron nocturno):
+      Lee datos de Firestore una vez por día, los transforma y los
+      carga en la DB de Analytics (PostgreSQL).
+
+  → DB Analytics (PostgreSQL):
+      Almacena datos procesados para reportes. No la ve el usuario.
+
+  → Módulo de Reportes (Python · FastAPI):
+      Endpoints REST que consume el panel de admin.
+
+  → Analytics (Python · pandas):
+      Procesamiento estadístico para el panel.
+
+  → Front Admin (React):
+      Panel web exclusivo para administradores. Reportes y estadísticas.
+
+────────────────────────────────────────────────────────────────────────────────
+DECISIÓN: POR QUÉ KOTLIN NATIVO Y NO FLUTTER
+────────────────────────────────────────────────────────────────────────────────
+
+  Flutter tiene como única ventaja real compartir código entre Android e iOS.
+  Como esta v1 es SOLO ANDROID, esa ventaja no existe para este proyecto.
+
+  Las tres funcionalidades más críticas de la app usan APIs de muy bajo nivel
+  de Android. En Flutter, estas APIs igual requieren escribir código Java
+  (Platform Channels). Con Java nativo se accede directamente:
+
+  Funcionalidad             Flutter                  Kotlin nativo
+  ─────────────────────────────────────────────────────────────────────────
+  App en primer plano       necesita Kotlin de todas  AccessibilityService
+  Overlay de bloqueo        necesita Kotlin de todas  WindowManager (nativo)
+  Tiempo de uso por app     necesita Kotlin de todas  UsageStatsManager
+  SDK Firebase              wrapper FlutterFire       SDK oficial de Google
+  Documentación Google      parcial                   completa y oficial
+
+  ⚠ ACLARACIÓN: Android Studio es el IDE (el editor de código), NO el lenguaje.
+  Tanto Flutter como Java se escriben dentro de Android Studio.
+  La diferencia es el lenguaje/framework: Java (nativo) vs Flutter (Dart).
+
+────────────────────────────────────────────────────────────────────────────────
+PERMISOS ANDROID NECESARIOS (todos manuales, el usuario los activa)
+────────────────────────────────────────────────────────────────────────────────
+
+  PACKAGE_USAGE_STATS       → Medir cuánto tiempo se usa cada app
+                              Clase Java (Android SDK): UsageStatsManager
+  SYSTEM_ALERT_WINDOW       → Mostrar el overlay de bloqueo sobre otras apps
+                              Clase Java (Android SDK): WindowManager TYPE_APPLICATION_OVERLAY
+  Accessibility Service     → Detectar qué app está en primer plano
+                              Clase Java (Android SDK): AccessibilityService
+  FOREGROUND_SERVICE        → Mantener el monitoreo activo en segundo plano
+                              Clase Java (Android SDK): Service (foreground)
+  QUERY_ALL_PACKAGES        → Listar apps instaladas
+                              Clase Java (Android SDK): PackageManager.getInstalledApplications()
+
+  IMPORTANTE: estos permisos NO se piden con un diálogo normal.
+  La app tiene que guiar al usuario paso a paso para activarlos en
+  los ajustes del sistema. Sin estos permisos, el bloqueo no funciona.
+
+────────────────────────────────────────────────────────────────────────────────
+MOTOR DE BLOQUEO — 3 NIVELES
+────────────────────────────────────────────────────────────────────────────────
+
+  NIVEL 1 — BLANDO (default):
+    Cuando el uso llega al 100% del límite diario.
+    Muestra un overlay que informa que se llegó a la meta.
+    El usuario puede continuar tocando "ignorar" (solo genera fricción).
+
+  NIVEL 2 — INSISTENTE:
+    Si el usuario ignoró el nivel 1 y sigue usando la app marcada.
+    El overlay se repite cada pocos minutos.
+    Todavía se puede ignorar.
+
+  NIVEL 3 — ESTRICTO (opt-in o por regla del grupo):
+    Cuando el usuario activó el modo estricto voluntariamente,
+    o el grupo lo definió como regla del desafío.
+    La app marcada queda inaccesible hasta las 00:00.
+    Solo se puede saltar con un "pase de emergencia" (1 por semana).
+
+────────────────────────────────────────────────────────────────────────────────
+OFFLINE vs. ONLINE — QUÉ FUNCIONA SIN INTERNET
+────────────────────────────────────────────────────────────────────────────────
+
+  SIN INTERNET — funciona normalmente:
+    ✓ Ver y gestionar tareas
+    ✓ Crear y completar sesiones de foco
+    ✓ Motor de bloqueo activo
+    ✓ Notificaciones locales de tareas (WorkManager)
+    ✓ Configuración y permisos
+    ✓ Estadísticas de uso del día
+
+  SIN INTERNET — funciona con limitaciones:
+    ⚠ Ranking del grupo: se muestra el último dato guardado en Room (cache)
+      con un banner visible: "Sin conexión — mostrando datos del [fecha/hora]"
+    ⚠ Notificaciones sociales (push): no llegan si no hay internet
+
+  SIN INTERNET — no funciona:
+    ✗ Actualizar ranking en tiempo real
+    ✗ Crear/unirse a grupos
+    ✗ Recibir notificaciones de eventos sociales
+
+────────────────────────────────────────────────────────────────────────────────
+NOTIFICACIONES — DOS TIPOS DISTINTOS (implementación diferente)
+────────────────────────────────────────────────────────────────────────────────
+
+  TIPO A — LOCAL (sin internet, programadas en el dispositivo):
+    Cuándo: tarea próxima a vencer, inicio de sesión de foco,
+            resumen diario, ícono insistente flotante.
+    Cómo: WorkManager + NotificationManager (nativo Android).
+    El backend NO participa en estas notificaciones.
+
+  TIPO B — PUSH REMOTA por FCM (con internet):
+    Cuándo: "Te pasaron en el ranking", "El desafío terminó",
+            "Alguien rompió su racha", invitación a grupo.
+    Flujo:
+      API (detecta evento)
+        → publica en RabbitMQ
+          → Módulo de Notificaciones (Node.js) consume
+            → llama a FCM con el token del dispositivo destino
+              → FCM envía el push
+                → la app lo recibe en FirebaseMessagingService (Java)
+
+────────────────────────────────────────────────────────────────────────────────
+DB LOCAL — QUÉ GUARDA (Room/SQLite en el dispositivo)
+────────────────────────────────────────────────────────────────────────────────
+
+  tasks             → Tareas del usuario, fecha límite, prioridad, estado
+  focus_sessions    → Historial de sesiones de foco, tiempo real, tiempo ganado
+  app_usage         → Tiempo de uso por app por día (lo genera el motor de bloqueo)
+  config            → Límites, horarios, ratio de recompensa, modo estricto
+  permissions_state → Estado de cada permiso Android (concedido / pendiente)
+  ranking_cache     → Último ranking del grupo + timestamp del sync con Firestore
+  challenges_cache  → Desafíos activos, integrantes, reglas del grupo
+
+────────────────────────────────────────────────────────────────────────────────
+STACK TECNOLÓGICO — DECISIONES FINALES
+────────────────────────────────────────────────────────────────────────────────
+
+  App móvil             Java nativo — solo Android, APK directo
+  IDE de desarrollo     Android Studio
+  DB local              Room (ORM oficial de Android, sobre SQLite)
+  Launcher              Intent HOME en AndroidManifest (sin permisos extra)
+  Motor de bloqueo      AccessibilityService + WindowManager (SYSTEM_ALERT_WINDOW)
+  Tiempo de uso         UsageStatsManager (PACKAGE_USAGE_STATS)
+  Apps instaladas       PackageManager (nativo Android)
+  Calendario            CalendarContract (Content Provider nativo Android)
+  Notificaciones local  WorkManager + NotificationManager (nativo Android)
+  Autenticación         Firebase Auth — SDK oficial Android
+  Datos sociales RT     Firestore — SDK oficial Android (addSnapshotListener)
+  Notificaciones push   Firebase FCM — SDK oficial Android
+  Backend / API         Java · Spring Boot
+  Broker de mensajes    RabbitMQ
+  Módulo Notificaciones Node.js + firebase-admin
+  ETL admin             Python (cron nocturno)
+  DB Analytics          PostgreSQL
+  Reportes              Python · FastAPI
+  Panel admin           React
+
+
+════════════════════════════════════════════════════════════════════════════════
+  PARTE 2 — ORGANIZACIÓN DEL EQUIPO (8 integrantes)
+════════════════════════════════════════════════════════════════════════════════
+
+PROPUESTA DE DIVISIÓN POR ÁREA
+────────────────────────────────
+
+  ÁREA A — APP / Java (3 personas)
+    Responsables de todo lo que corre en el dispositivo Android.
+    Proyecto Android Studio compartido con Git. Lenguaje: Java.
+
+    Persona A1 — Motor de Bloqueo + Permisos + Config
+      · AccessibilityService en segundo plano (detecta app en primer plano)
+      · UsageStatsManager (mide tiempo de uso por app)
+      · Lógica de los 3 niveles de bloqueo
+      · Overlay de bloqueo (WindowManager SYSTEM_ALERT_WINDOW)
+      · Asistente de activación de permisos paso a paso
+      · Guardado de estado de permisos en tabla permissions_state (Room)
+
+    Persona A2 — Calendario, Tareas y Sesiones de Foco
+      · Lectura/escritura del calendario del sistema vía CalendarContract
+      · CRUD de tareas en tabla tasks (Room)
+      · Timer de sesión de foco con cuenta regresiva
+      · Lógica de tiempo "ganado" (billetera de tiempo en tabla config)
+      · Notificaciones locales de tareas (WorkManager + NotificationManager)
+      · Bloqueo activo durante la sesión de foco
+
+    Persona A3 — Launcher, Competencia y Notificaciones Push
+      · Launcher real (HOME intent, grilla de apps con PackageManager)
+      · Pantalla de Competencia (ranking, grupos, desafíos)
+      · Listener de Firestore en tiempo real (addSnapshotListener)
+      · Lógica offline: cache en ranking_cache (Room) + banner de sin conexión
+      · Recepción de push FCM en FirebaseMessagingService
+      · Ícono insistente flotante (SYSTEM_ALERT_WINDOW, opt-in)
+
+  ÁREA B — API / Java (2 personas)
+    Responsables del backend principal en Java Spring Boot.
+
+    Persona B1 — Módulo de Competencia (grupos y desafíos)
+      · Endpoints: crear grupo, generar link/código, unirse
+      · Endpoints: definir reglas del desafío, cierre de desafío
+      · Historial de desafíos anteriores
+      · Validación de tokens JWT de Firebase en cada request
+
+    Persona B2 — Módulo de Ranking y Eventos
+      · Endpoint para recibir datos de uso desde la app (POST /usage)
+      · Cálculo y actualización del ranking del grupo
+      · Escritura del ranking actualizado en Firestore
+      · Publicación de eventos en RabbitMQ cuando corresponde:
+          ranking_changed, challenge_ended, streak_broken
+
+  ÁREA C — Notificaciones + Admin (2 personas)
+    Persona C1 — Módulo de Notificaciones (Node.js) + RabbitMQ
+      · Setup de RabbitMQ (Docker en desarrollo)
+      · Servicio Node.js que consume la cola de RabbitMQ (amqplib)
+      · Envío de push via firebase-admin (FCM)
+      · Manejo de tokens FCM por usuario
+
+    Persona C2 — Capa Admin (Python + React)
+      · Data Transformer: job Python que lee Firestore y carga en PostgreSQL
+      · Módulo de Reportes: FastAPI con endpoints para el Front Admin
+      · Analytics: procesamiento con pandas
+      · Front Admin: React con vistas de reportes y estadísticas
+
+  ÁREA D — Firebase, integración y QA (1 persona)
+    Persona D1 — Firebase + Integración + Documentación
+      · Configuración del proyecto en Firebase Console
+      · Reglas de seguridad de Firestore (quién puede leer/escribir qué)
+      · Estructura de documentos en Firestore (definir el schema)
+      · Pruebas de integración entre App ↔ API ↔ Firestore ↔ Notificaciones
+      · Mantener el README y documentación técnica actualizada
+
+────────────────────────────────────────────────────────────────────────────────
+HERRAMIENTAS DE EQUIPO RECOMENDADAS
+────────────────────────────────────────────────────────────────────────────────
+
+  Control de versiones   Git + GitHub (un repo por área, o monorepo)
+  Gestión de tareas      GitHub Projects o Trello:
+                           columnas: Backlog / En progreso / En revisión / Hecho
+  Comunicación           Discord con canales por área (#app #api #notif #admin)
+  Reuniones              Una reunión semanal de sincronización (30 min máximo)
+  Documentación          Este mismo repo en GitHub (arquitectura.md, diagrama.md)
+
+
+════════════════════════════════════════════════════════════════════════════════
+  PARTE 3 — PLAN DE DESARROLLO (4 meses)
+════════════════════════════════════════════════════════════════════════════════
+
+────────────────────────────────────────────────────────────────────────────────
+MES 1 — CIMIENTOS: todo lo que el resto necesita para empezar
+────────────────────────────────────────────────────────────────────────────────
+
+SEMANA 1-2 (Setup general)
+  TODAS LAS ÁREAS:
+    □ Crear proyecto Android en Android Studio (lenguaje: Kotlin, Empty Activity)
+    □ Crear proyecto Spring Boot con Maven/Gradle
+    □ Crear proyecto Node.js para el módulo de notificaciones
+    □ Configurar Firebase: crear proyecto, habilitar Auth y Firestore
+    □ Definir schema de Firestore (estructura de documentos)
+    □ Configurar repos en GitHub con ramas: main / develop / feature/*
+    □ Instalar RabbitMQ localmente con Docker
+
+SEMANA 3-4 (Funcionalidad base)
+  ÁREA A — App:
+    □ HOME intent en AndroidManifest → probar que Android ofrece el launcher
+    □ Grilla básica de apps instaladas con PackageManager
+    □ Integración de Firebase Auth en la app (login/registro funcional)
+    □ Setup de Room: definir todas las entidades (Task, Config, AppUsage, etc.)
+    □ Pantalla de asistente de permisos paso a paso (UI, sin lógica todavía)
+
+  ÁREA B — API:
+    □ Endpoint de health check: GET /health → { "status": "ok" }
+    □ Middleware de validación de token JWT de Firebase (firebase-admin para Java)
+    □ Endpoint de registro de usuario: POST /users
+    □ Conexión a Firestore desde Java (Firebase Admin SDK)
+
+  ÁREA C — Notificaciones:
+    □ RabbitMQ corriendo en Docker, panel de administración accesible en :15672
+    □ Productor de prueba en Java (publica un mensaje de prueba)
+    □ Consumidor Node.js (lee el mensaje y lo loguea en consola)
+    □ Enviar un push de prueba a un dispositivo vía FCM desde Node.js
+
+  ÁREA D — Firebase:
+    □ Reglas de Firestore: solo usuarios autenticados pueden leer sus datos
+    □ Schema de Firestore documentado y acordado por todo el equipo:
+        /groups/{groupId}
+          → name, createdBy, challengeStart, challengeEnd, apps[], rules{}
+        /groups/{groupId}/members/{userId}
+          → displayName, totalMinutes, lastSync
+        /users/{userId}
+          → fcmToken (para recibir push), displayName
+
+────────────────────────────────────────────────────────────────────────────────
+MES 2 — FUNCIONALIDAD CORE: lo que hace útil la app por sí sola
+────────────────────────────────────────────────────────────────────────────────
+
+SEMANA 5-6 (Motor de bloqueo + Tareas)
+  ÁREA A:
+    □ AccessibilityService detectando qué app está en primer plano (logcat)
+    □ Solicitud del permiso de Accessibility: abrir la pantalla de ajustes
+      con Intent Settings.ACTION_ACCESSIBILITY_SETTINGS
+    □ UsageStatsManager leyendo minutos de uso por app del día actual
+    □ Guardado de estadísticas en tabla app_usage (Room)
+    □ CRUD completo de tareas en tabla tasks (Room)
+    □ Lectura de eventos del calendario con ContentResolver + CalendarContract
+
+  ÁREA B:
+    □ POST /groups — crear grupo
+    □ GET /groups/{id} — ver grupo
+    □ POST /groups/{id}/join — unirse con código
+    □ POST /usage — recibir minutos de uso desde la app
+    □ Cálculo básico de ranking (ordenar members por totalMinutes ascendente)
+    □ Escritura del ranking calculado en Firestore
+
+SEMANA 7-8 (Bloqueo real + Sesiones de foco)
+  ÁREA A:
+    □ Overlay Nivel 1 (WindowManager, con delay antes de poder continuar)
+    □ Overlay Nivel 2 (se repite cada N minutos configurables)
+    □ Overlay Nivel 3 (bloqueo hasta las 00:00 + lógica del pase de emergencia)
+    □ Timer de sesión de foco con cuenta regresiva en pantalla
+    □ Registro del tiempo real dedicado en tabla focus_sessions (Room)
+    □ Lógica del tiempo "ganado": calcular saldo y guardarlo en config (Room)
+    □ Bloqueo de apps activo mientras la sesión de foco está corriendo
+
+  ÁREA B:
+    □ POST /challenges — crear desafío con fechas y reglas
+    □ Detección de eventos: si usuario A supera a usuario B → publicar en RabbitMQ
+    □ GET /groups/{id}/ranking — devolver ranking actual
+
+────────────────────────────────────────────────────────────────────────────────
+MES 3 — FUNCIONALIDAD SOCIAL + NOTIFICACIONES
+────────────────────────────────────────────────────────────────────────────────
+
+SEMANA 9-10 (Competencia completa en la app)
+  ÁREA A:
+    □ Pantalla de Competencia con ranking del grupo desde Firestore
+    □ addSnapshotListener en Firestore: ranking se actualiza en tiempo real
+    □ Lógica offline: detectar falta de internet → leer ranking_cache (Room)
+      + mostrar banner "Sin conexión — datos del [timestamp]"
+    □ Pantalla de crear grupo (nombre, apps a monitorear, duración del desafío)
+    □ Pantalla de unirse a grupo con código
+    □ Pantalla de detalle del desafío activo (reglas, posiciones, tiempo restante)
+
+  ÁREA C:
+    □ Consumidor Node.js completo: leer evento → armar mensaje → enviar FCM
+    □ Guardar token FCM de cada usuario: la app lo manda a la API al loguearse,
+      la API lo guarda en Firestore /users/{userId}/fcmToken
+    □ Push ranking_changed: "Te pasaron en el ranking"
+    □ Push challenge_ended: "El desafío terminó. Ver resultados"
+    □ Push streak_broken: mensaje de acompañamiento (no punitivo)
+    □ Notificaciones locales de tareas con WorkManager:
+        - 48hs antes del vencimiento
+        - 24hs antes del vencimiento
+        - 1hs antes del vencimiento
+        - Resumen diario (hora configurable por el usuario)
+
+SEMANA 11-12 (Notificaciones avanzadas + Ícono insistente)
+  ÁREA A:
+    □ Ícono circular flotante (insistente, opt-in):
+        - Aparece cuando hay una tarea pendiente sin sesión de foco iniciada
+        - Crece gradualmente mientras más tiempo pasa sin iniciar foco
+        - Al tocarlo abre directamente la pantalla de sesión de foco
+        - Implementado con WindowManager (mismo permiso SYSTEM_ALERT_WINDOW)
+    □ Pantalla de configuración de horarios de notificaciones
+    □ Opción "modo no molestar" temporal
+    □ Silenciar por tipo de notificación individualmente
+
+  ÁREA B:
+    □ POST /challenges/{id}/close — cierre del desafío
+    □ GET /groups/{id}/history — historial de desafíos anteriores del grupo
+    □ Lógica para arrancar nuevo desafío desde el cierre del anterior
+
+  ÁREA C:
+    □ Push de invitación a grupo ("Te invitaron a unirte a [nombre del grupo]")
+    □ Push de inicio de desafío ("Arrancó el desafío. ¡A competir!")
+    □ Push de cambio de posición en el ranking
+
+────────────────────────────────────────────────────────────────────────────────
+MES 4 — PULIDO, ADMIN Y ENTREGA
+────────────────────────────────────────────────────────────────────────────────
+
+SEMANA 13-14 (Panel admin + ETL)
+  ÁREA C (Persona C2):
+    □ Data Transformer: job Python que corre una vez por día
+        Lee de Firestore: uso por usuario, grupos, desafíos completados
+        Transforma y carga en PostgreSQL (tablas: daily_usage, groups, challenges)
+    □ Módulo de Reportes (FastAPI):
+        GET /admin/usage-summary   → uso promedio por usuario
+        GET /admin/top-groups      → grupos más activos
+        GET /admin/daily-stats     → evolución diaria de uso
+    □ Front Admin (React):
+        Login de administrador
+        Vista de tabla de usuarios y uso
+        Vista de gráficos de evolución temporal (Chart.js o Recharts)
+
+SEMANA 15-16 (QA, ajustes y preparación de entrega)
+  TODAS LAS ÁREAS:
+    □ Testing del flujo principal completo:
+        Instalar app → activa permisos → crea grupo → usa red social
+        → llega al límite → ve overlay → hace sesión de foco → gana tiempo
+        → supera a un compañero → le llega push → ve ranking actualizado
+        → rompe racha → ve mensaje de acompañamiento (no punitivo)
+    □ Pruebas de modo offline:
+        Desactivar WiFi y datos → abrir pantalla de Competencia
+        → verificar que aparece el banner y se ven los datos del cache
+        → verificar que tareas y bloqueo siguen funcionando normalmente
+    □ Pruebas del motor de bloqueo:
+        Configurar límite corto (ej: 2 min) → usar la app marcada
+        → verificar que aparece el overlay en cada nivel
+    □ Generar el APK final: Build > Generate Signed APK en Android Studio
+    □ Documentar cómo instalar el APK en un Android (habilitar fuentes desconocidas)
+    □ Completar README del repo con instrucciones de setup para desarrolladores
+
+
+════════════════════════════════════════════════════════════════════════════════
+  PARTE 4 — ORDEN PARA EMPEZAR A PROGRAMAR (día 1)
+════════════════════════════════════════════════════════════════════════════════
+
+Lo primero que tiene que estar funcionando antes de que cada área pueda avanzar:
+
+PASO 1 — Firebase Console (Persona D1, día 1, ~2 horas):
+  1. Crear proyecto en console.firebase.google.com
+  2. Registrar la app Android (package name: com.grupox.antiprocrastinacion)
+  3. Descargar google-services.json → va en la carpeta app/ del proyecto Android
+  4. Habilitar Authentication con Email/Password
+  5. Crear base de datos Firestore en modo test (reglas abiertas al principio)
+  6. Habilitar Cloud Messaging (FCM)
+  → Resultado: todos los demás pueden conectarse a Firebase
+
+PASO 2 — Proyecto Android base (Persona A1 o A3, día 1-2):
+  1. Android Studio → New Project → Empty Activity → lenguaje: Java
+  2. Agregar al build.gradle (app):
+       implementation(platform("com.google.firebase:firebase-bom:33.x"))
+       implementation("com.google.firebase:firebase-auth")
+       implementation("com.google.firebase:firebase-firestore")
+       implementation("com.google.firebase:firebase-messaging")
+       implementation("androidx.room:room-runtime:2.6.x")
+       implementation("androidx.work:work-runtime:2.x")
+       annotationProcessor("androidx.room:room-compiler:2.6.x")
+  NOTA: Room con Java usa annotationProcessor (no kapt, que es exclusivo de Kotlin)
+  3. Agregar HOME intent en AndroidManifest.xml
+  4. Probar en emulador: ir a Settings > Apps > Default apps > Home app
+     y verificar que aparece la app en la lista
+  → Resultado: base del proyecto lista para que A1, A2 y A3 trabajen en paralelo
+
+PASO 3 — Proyecto Spring Boot base (Persona B1, día 1-2):
+  1. Ir a start.spring.io:
+       Dependencias: Spring Web, Spring Security
+  2. Agregar al pom.xml:
+       firebase-admin (com.google.firebase:firebase-admin:9.x)
+  3. Crear endpoint GET /health → devuelve { "status": "ok" }
+  4. Configurar middleware de validación JWT de Firebase
+  5. Probar que un token válido pasa y uno inválido da 401
+  → Resultado: base de la API lista para que B1 y B2 construyan encima
+
+PASO 4 — RabbitMQ + Node.js base (Persona C1, día 1-2):
+  1. Levantar RabbitMQ con Docker:
+       docker run -d --name rabbitmq -p 5672:5672 -p 15672:15672 rabbitmq:3-management
+  2. Abrir panel: http://localhost:15672 (usuario: guest, contraseña: guest)
+  3. Crear proyecto Node.js: npm init -y
+  4. Instalar dependencias: npm install amqplib firebase-admin
+  5. Script de prueba productor: conectar a RabbitMQ y publicar { test: "hola" }
+  6. Script de prueba consumidor: leer de la cola y console.log el mensaje
+  7. Agregar service account JSON de Firebase Console al proyecto
+  8. Enviar un push de prueba a un token FCM de prueba
+  → Resultado: pipeline completo de notificaciones probado de punta a punta
+
+
+════════════════════════════════════════════════════════════════════════════════
+  PARTE 5 — RIESGOS Y CÓMO MANEJARLOS
+════════════════════════════════════════════════════════════════════════════════
+
+RIESGO 1 — Los permisos de Android no funcionan como esperamos
+  Impacto: Alto. Sin AccessibilityService no hay bloqueo. Sin UsageStatsManager
+           no hay medición de tiempo. Son los pilares de la app.
+  Mitigación: Probar en un dispositivo Android FÍSICO desde el mes 1.
+              Los emuladores no reproducen bien los permisos de sistema.
+              Tener al menos 2 dispositivos físicos distintos para probar.
+
+RIESGO 2 — El Launcher no se activa como predeterminado en todos los Android
+  Impacto: Medio. Fabricantes como Samsung y Xiaomi tienen capas de
+           personalización que modifican el comportamiento del launcher.
+  Mitigación: Probar en al menos dos marcas distintas desde el mes 1.
+              Si un fabricante lo bloquea, documentarlo. En ese caso la app
+              puede funcionar como app normal (no launcher) en ese dispositivo.
+
+RIESGO 3 — Firestore tiene costos si escala
+  Impacto: Bajo. El plan gratuito (Spark) cubre sobradamente un TP con
+           pocos usuarios de prueba (50.000 lecturas/día gratis).
+  Mitigación: Configurar alertas de presupuesto en Firebase Console.
+
+RIESGO 4 — Integración entre áreas tarda más de lo esperado
+  Impacto: Medio. Si la API no está lista, el área de App no puede probar
+           la parte social en tiempo real.
+  Mitigación: El área de App trabaja con datos mockeados (hardcodeados en Kotlin)
+              mientras la API no está lista. No bloquearse esperando otra área.
+              Acordar los contratos de API (qué endpoints existen y qué devuelven)
+              en la semana 1, antes de que cualquiera empiece a programar.
+
+RIESGO 5 — Coordinación de 8 personas
+  Impacto: Medio. Sin reuniones y decisiones claras el proyecto se fragmenta.
+  Mitigación: Reunión semanal de 30 minutos (no más).
+              Decisiones técnicas importantes → documentadas en el repo.
+              No tomar decisiones técnicas solo por chat, siempre en el documento.
+              Un responsable por área que es el punto de contacto.
+
+
+════════════════════════════════════════════════════════════════════════════════
+  RESUMEN RÁPIDO — UNA PÁGINA
+════════════════════════════════════════════════════════════════════════════════
+
+QUÉ HACEMOS:
+  App Android (Kotlin nativo) que reemplaza el launcher del teléfono.
+  Bloquea redes sociales, gestiona tareas y genera competencia grupal.
+
+CÓMO ESTÁ HECHO:
+  Java nativo Android (app) + Java Spring Boot (API) + Firebase (auth + datos sociales)
+  + RabbitMQ (broker) + Node.js (notificaciones push) + Python (admin)
+
+POR QUÉ JAVA NATIVO Y NO FLUTTER:
+  Solo hacemos Android (no iOS en v1). Flutter sirve para Android + iOS a la vez.
+  Sin iOS, Flutter no aporta nada y complica las APIs críticas del sistema.
+  Con Java nativo, el SDK de Firebase es oficial y directo de Google.
+  Además, la API principal ya está en Java (Spring Boot): mismo lenguaje,
+  mismos patrones, menos cambio de contexto para el equipo.
+
+LO QUE FUNCIONA SIN INTERNET:
+  Todo lo personal: tareas, bloqueo, estadísticas de uso, sesiones de foco.
+  La parte social muestra la última caché disponible con aviso al usuario.
+
+LO QUE SOLO FUNCIONA CON INTERNET:
+  Ranking en tiempo real y notificaciones sociales (push).
+
+ORDEN DEL DÍA 1:
+  1. Firebase Console configurado (Persona D1)
+  2. Proyecto Android Kotlin con HOME intent probado en emulador (Persona A1/A3)
+  3. Proyecto Spring Boot con health check y validación JWT (Persona B1)
+  4. RabbitMQ en Docker + Node.js con push de prueba funcionando (Persona C1)
+
+MES 1: Cimientos (setup + auth + estructura de datos + Firestore schema)
+MES 2: Core (bloqueo real + tareas + sesiones de foco + ranking básico)
+MES 3: Social (competencia completa + notificaciones + ícono insistente)
+MES 4: Pulido (panel admin + QA en dispositivos físicos + APK final)
+
+================================================================================
+  Documento generado: 6 de agosto de 2026
+  Grupo: App Anti-Procrastinación · Instituto Politécnico Modelo
+================================================================================

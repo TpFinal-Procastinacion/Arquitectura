@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="acento">#3D8BFF</color>
+    <color name="black">#FF000000</color>
+    <color name="fondo_launcher">#0D0D0D</color>
+    <color name="purple_200">#FFBB86FC</color>
+    <color name="purple_500">#FF6200EE</color>
+    <color name="purple_700">#FF3700B3</color>
+    <color name="teal_200">#FF03DAC5</color>
+    <color name="teal_700">#FF018786</color>
+    <color name="texto_principal">#FFFFFF</color>
+    <color name="texto_secundario">#AAAAAA</color>
+    <color name="white">#FFFFFFFF</color>
+    <string name="app_name">Launcher Demo</string>
+    <string name="boton_prueba">Probá el Launcher</string>
+    <string name="hola_mundo">Hola Mundo, Launcher</string>
+    <string name="subtitulo">Esta es la pantalla de inicio.\nPresioná Home para volver acá.</string>
+    <style name="Theme.LauncherDemo" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowBackground">@color/fondo_launcher</item>
+        <item name="android:statusBarColor">@color/fondo_launcher</item>
+        <item name="android:navigationBarColor">@color/fondo_launcher</item>
+        <item name="colorPrimary">@color/acento</item>
+        <item name="colorPrimaryVariant">@color/acento</item>
+        <item name="colorOnPrimary">@color/texto_principal</item>
+    </style>
+</resources>

@@ -1,0 +1,366 @@
+/constitution
+
+Redactá la Constitución del proyecto "App Anti-Procrastinación" — módulo Android.
+(TP Final de Arquitectura de Software, Instituto Politécnico Modelo, equipo de 8
+integrantes. Repositorio Android independiente.)
+Todo el documento debe estar en español.
+
+════════════════════════════════════════════════════════════════════════════════
+SECCIÓN 1 — CONTEXTO DE NEGOCIO
+════════════════════════════════════════════════════════════════════════════════
+
+La aplicación es un Launcher Android nativo que reemplaza la pantalla de inicio
+del teléfono del usuario. Resuelve tres problemas relacionados con la
+procrastinación digital:
+
+1. BLOQUEO PROGRESIVO de redes sociales: tres niveles escalables.
+   - Nivel 1 (Blando): overlay dismissable con mensaje de acompañamiento.
+   - Nivel 2 (Insistente): overlay que requiere confirmación activa para cerrar.
+   - Nivel 3 (Estricto): overlay que solo desaparece al completar una acción
+     (sesión de foco, desafío pendiente, etc.).
+   - "Pase de emergencia": desbloqueo único (una sola vez), decidido y ejecutado
+     completamente en el servidor — el dispositivo solo muestra la confirmación.
+     No hay contador local; el backend es la única fuente de verdad.
+
+2. TAREAS Y SESIONES DE FOCO: el usuario registra tareas y completa sesiones de
+   foco cronometradas. Completar una sesión "gana" minutos extra de uso de
+   redes sociales según un ratio configurable en la tabla config (Room).
+
+3. COMPETENCIA SOCIAL GRUPAL: grupos de amigos compiten por un ranking en tiempo
+   real. Los desafíos son un catálogo fijo predefinido por la plataforma; el
+   usuario no puede crearlos. El ranking y los desafíos viven en Firestore y se
+   sincronizan con caché local (tablas ranking_cache y challenges_cache en Room).
+
+Existe un segundo tipo de usuario, el administrador de plataforma, que solo accede
+al Panel Admin interno (web). Nunca es un usuario de la app Android.
+
+Filosofía del producto: usar el teléfono debe ser INCÓMODO mientras hay tareas
+pendientes, no imposible. La fricción escala pero nunca sorprende (todo fue
+explicado en el onboarding). Los mensajes ante rachas rotas son de acompañamiento,
+nunca punitivos.
+
+Alcance: solo Android, distribución por APK directo (no Google Play Store).
+
+════════════════════════════════════════════════════════════════════════════════
+SECCIÓN 2 — STACK TECNOLÓGICO (decisiones cerradas, no se renegocian sin
+            pedido explícito y por escrito de al menos 2 integrantes del equipo)
+════════════════════════════════════════════════════════════════════════════════
+
+APLICACIÓN ANDROID
+- Lenguaje: Java nativo EXCLUSIVAMENTE. NO Kotlin, NO Flutter, NO React Native,
+  NO Compose. Ni una sola línea de Kotlin en este repositorio.
+- IDE: Android Studio.
+- minSdk 26 (Android 8.0), targetSdk 34, compileSdk 34.
+- Build system: Gradle con Groovy DSL (build.gradle), NO Kotlin DSL (.kts).
+- Paquete raíz: com.grupox.antiprocrastinacion
+  (el prototipo usa com.ipm.launcherdemo como placeholder — migrar antes del
+  primer merge a la rama principal del nuevo repositorio).
+
+CALENDARIO
+- Se usa el Calendario del sistema Android (ContentProvider CalendarContract).
+  Este calendario ya está integrado con Google Calendar y otros servicios de
+  sincronización del dispositivo. No se crea un sistema de calendario propio ni
+  una base de datos paralela de eventos de calendario.
+- Permisos requeridos: READ_CALENDAR, WRITE_CALENDAR.
+- Se trabaja sobre las cuentas y calendarios que el usuario ya tiene configurados
+  en su teléfono. La app puede crear eventos en el calendario del sistema,
+  consultarlos y registrar alarmas a través de los mecanismos estándar de
+  CalendarContract.Events y CalendarContract.Reminders.
+- El prototipo demo tenía un sistema SQLite propio para calendario (EventoDBHelper,
+  Evento.java, CalendarActivity, AgregarEventoActivity). Ese código es solo un
+  prototipo de demostración; en la app definitiva se reemplaza por integración
+  con CalendarContract. No mezclar ambos enfoques.
+
+BASE DE DATOS LOCAL
+- Room 2.6.x sobre SQLite.
+- Tablas definitivas:
+    tasks              → id, titulo, descripcion, fecha_limite (epoch ms),
+                         completada (INTEGER 0/1), sesiones_requeridas (INTEGER)
+    focus_sessions     → id, task_id (FK), inicio (epoch ms), fin (epoch ms),
+                         completada (INTEGER 0/1)
+    app_usage          → id, package_name (TEXT), usage_date (TEXT "YYYY-MM-DD"),
+                         minutos_usados (INTEGER)
+    config             → clave (TEXT PK), valor (TEXT)
+    permissions_state  → permiso (TEXT PK), concedido (INTEGER 0/1),
+                         ultima_verificacion (epoch ms)
+    ranking_cache      → grupo_id (TEXT), usuario_id (TEXT), puntos (INTEGER),
+                         posicion (INTEGER), sync_timestamp (epoch ms)
+    challenges_cache   → challenge_id (TEXT PK), titulo (TEXT), descripcion (TEXT),
+                         puntos_premio (INTEGER), activo (INTEGER 0/1),
+                         sync_timestamp (epoch ms)
+- Timestamps: INTEGER epoch ms, salvo usage_date que es TEXT "YYYY-MM-DD".
+- Ajustes y preferencias nuevas: filas en la tabla config (clave-valor), nunca
+  columnas nuevas. Así se evitan migraciones de Room por cada preferencia.
+- NO se usa SharedPreferences para datos de negocio; solo Room.
+
+MOTOR DE BLOQUEO (núcleo de la app)
+- AccessibilityService: detecta la app en primer plano en tiempo real.
+- UsageStatsManager: mide minutos acumulados de uso por app, por día.
+- WindowManager + SYSTEM_ALERT_WINDOW: renderiza overlays sobre otras apps.
+- ForegroundService obligatorio: mantiene vivo el motor en background.
+  Debe mostrar notificación persistente (no eliminable) mientras está activo.
+- Todos estos mecanismos requieren permisos especiales que DEBEN verificarse
+  explícitamente antes de usar la API dependiente (ver Sección 5 — Seguridad).
+
+FIREBASE (Google, no lo programamos nosotros)
+- Firebase Authentication: login, registro, recuperación de contraseña.
+  Las contraseñas nunca las toca ni almacena el equipo. Firebase Auth es la
+  única fuente de verdad de credenciales.
+- Firestore: ranking de grupos, catálogo de desafíos (solo lectura desde la app),
+  estado del pase de emergencia. Listeners en tiempo real con addSnapshotListener.
+- Firebase Cloud Messaging (FCM): push notifications del servidor a la app.
+
+COMUNICACIÓN CON BACKEND PROPIO
+- La app se comunica con el backend Java/Spring Boot vía REST (HTTPS).
+- Autenticación: el token JWT emitido por Firebase Auth se envía en el header
+  Authorization: Bearer <token> en cada request al backend propio.
+- El backend valida ese JWT usando el SDK de Firebase Admin (Java).
+- Errores de red: siempre degradar a caché local, nunca mostrar pantalla de error
+  bloqueante. Ver Sección 4 — Comportamiento Offline.
+
+════════════════════════════════════════════════════════════════════════════════
+SECCIÓN 3 — CONVENCIONES DE CÓDIGO Y NOMENCLATURA
+════════════════════════════════════════════════════════════════════════════════
+
+Estas convenciones ya están en uso en el prototipo launcher-demo/ y DEBEN
+mantenerse en el repositorio definitivo. No se reemplazan por un "estilo más
+estándar" sin proceso de enmienda formal.
+
+JAVA
+- Clases e interfaces: PascalCase en inglés (MainActivity, AppAdapter,
+  UsageStatsHelper, AlarmaReceiver, FocusSessionManager).
+- Métodos y variables: camelCase. Los nombres de dominio de negocio van en
+  español (configurarGrillaApps, verificarLauncherPredeterminado,
+  obtenerMinutosUsados, programarAlarma). Los nombres de APIs/tipos de Android
+  se escriben como los expone el SDK (context, pm, onCreate, onResume,
+  addSnapshotListener).
+- Constantes: UPPER_SNAKE_CASE (NIVEL_BLOQUEO_ESTRICTO, RATIO_FOCUS_DEFAULT).
+- Paquete raíz: com.grupox.antiprocrastinacion. Sub-paquetes por capa:
+    .ui          → Activities, Fragments, Adapters (solo lógica de presentación)
+    .service     → ForegroundService, AccessibilityService, AlarmaReceiver
+    .db          → Room DAOs, entidades, DBHelper
+    .model       → POJOs / entidades de negocio
+    .helper      → Clases utilitarias (UsageStatsHelper, AlarmaHelper)
+    .firebase    → Wrappers de Firestore / FCM
+    .network     → Clientes REST, DTOs de API
+
+RECURSOS XML
+- IDs de vistas: prefijo por tipo de widget + nombre en español.
+    tv → TextView     (tvHora, tvNombreApp, tvPuntosRanking)
+    iv → ImageView    (ivIconoApp, ivAlarmaActiva)
+    btn → Button      (btnAgregarTarea, btnCancelar)
+    et → EditText     (etBusqueda, etTitulo)
+    recycler → RecyclerView (recyclerApps, recyclerEventos)
+    fab → FloatingActionButton (fabAgregarEvento)
+    sw → SwitchCompat (swAlarmaActiva)
+- Colores, strings, dimensiones: snake_case en español describiendo el rol
+  visual, no el valor (fondo_launcher, texto_principal, acento, color_nivel_rojo).
+  Nunca nombre como "azul_oscuro" o "#3D8BFF".
+- Drawables: bg_ para fondos (bg_bottom_sheet, bg_search_bar), ic_ para íconos.
+
+COMENTARIOS
+- Siempre en español.
+- Solo para explicar el POR QUÉ de una decisión no obvia, nunca el qué.
+  Correcto: // AccessibilityService requiere hilo principal para detectar
+            // cambios de ventana; no usar coroutines aquí
+  Incorrecto: // Llama al helper de uso
+
+════════════════════════════════════════════════════════════════════════════════
+SECCIÓN 4 — COMPORTAMIENTO OFFLINE (regla central)
+════════════════════════════════════════════════════════════════════════════════
+
+TODO lo personal DEBE funcionar 100% offline, siempre, sin excepciones:
+- Tareas (crear, editar, completar, eliminar)
+- Sesiones de foco (iniciar, detener, registrar tiempo)
+- Motor de bloqueo (los tres niveles, basado en datos de Room + UsageStats)
+- Alarmas y recordatorios (AlarmManager local)
+- Lectura del calendario del sistema (CalendarContract no requiere internet)
+- Configuración y preferencias
+- Estadísticas de uso del día (UsageStatsManager es local)
+
+Solo lo social depende de internet:
+- Ranking de grupos (Firestore)
+- Catálogo de desafíos (Firestore)
+- Pase de emergencia (backend propio — requiere validación en servidor)
+- Push notifications (FCM)
+
+Regla de degradación: si no hay internet, mostrar la última caché local
+(tablas ranking_cache y challenges_cache) junto con un banner NO bloqueante:
+"Sin conexión — mostrando datos del [fecha y hora del último sync]"
+Este banner NO impide usar el resto de la app.
+
+Un desafío con modo estricto obligatorio activa el Nivel 3 incluso sin conexión,
+leyendo la caché local. No espera respuesta de Firestore para aplicar el bloqueo.
+
+El pase de emergencia es la ÚNICA acción que bloquea completamente al usuario
+si no hay internet (porque requiere validación en servidor sin excepción).
+La UI debe informar esto claramente: "El pase de emergencia requiere conexión
+a internet para ser validado."
+
+════════════════════════════════════════════════════════════════════════════════
+SECCIÓN 5 — SEGURIDAD Y PRIVACIDAD
+════════════════════════════════════════════════════════════════════════════════
+
+PASE DE EMERGENCIA
+- Es un desbloqueo único (one-shot): una vez usado, no puede volver a usarse
+  hasta que el servidor lo habilite de nuevo (lógica de negocio a definir en
+  el backend, pero el cliente solo recibe "habilitado / deshabilitado").
+- El estado del pase se lee SIEMPRE desde el servidor (Firestore o API REST),
+  nunca desde Room ni desde una variable local.
+- La app solo muestra el resultado de la validación; no implementa lógica de
+  conteo ni de validación de tiempo localmente.
+
+PERMISOS ESPECIALES
+Verificar explícitamente ANTES de usar la API dependiente:
+- PACKAGE_USAGE_STATS: AppOpsManager.checkOpNoThrow() antes de llamar a
+  UsageStatsManager. Redirigir a Settings.ACTION_USAGE_ACCESS_SETTINGS si no
+  está concedido.
+- SYSTEM_ALERT_WINDOW: Settings.canDrawOverlays(context) antes de mostrar
+  overlays. Redirigir a Settings.ACTION_MANAGE_OVERLAY_PERMISSION si no.
+- BIND_ACCESSIBILITY_SERVICE: verificar estado activo del servicio antes de
+  asumir que está en ejecución.
+- READ_CALENDAR / WRITE_CALENDAR: solicitar en runtime (ActivityCompat.
+  requestPermissions) antes de cualquier operación con CalendarContract.
+  Manejar el caso de rechazo con UX explicativa, no con crash.
+- SCHEDULE_EXACT_ALARM: desde Android 12 (API 31), verificar
+  AlarmManager.canScheduleExactAlarms() y redirigir a configuración si no.
+- POST_NOTIFICATIONS: desde Android 13 (API 33), solicitar en runtime.
+
+DATOS DE USUARIO
+- Contraseñas: solo Firebase Auth. El equipo nunca ve, almacena ni transmite
+  contraseñas.
+- Datos demográficos opcionales (género, edad, país): si el usuario no los
+  completó, se almacena NULL en Room y se envía null al backend. NUNCA se
+  inventan valores ni se usan defaults que parezcan datos reales.
+- Política de privacidad: la app DEBE mostrar una pantalla de política de
+  privacidad durante el onboarding, con consentimiento explícito antes de
+  recolectar cualquier dato. Este consentimiento se guarda en Room (tabla config,
+  clave "privacidad_aceptada", valor "true"/"false").
+- Los datos de uso de apps (app_usage) son locales y no se suben al backend
+  excepto el agregado necesario para el ranking grupal, siempre con el
+  consentimiento obtenido en el onboarding.
+
+════════════════════════════════════════════════════════════════════════════════
+SECCIÓN 6 — ESTRUCTURA DE DIRECTORIOS (repositorio Android independiente)
+════════════════════════════════════════════════════════════════════════════════
+
+Raíz del repositorio:
+  /app                    → módulo Android principal (build.gradle, src/)
+    /src/main/java/com/grupox/antiprocrastinacion/
+      /ui/                → Activities, Fragments, Adapters
+      /service/           → ForegroundService, AccessibilityService, Receivers
+      /db/                → Room DAOs, entidades, Database class
+      /model/             → POJOs de negocio
+      /helper/            → UsageStatsHelper, AlarmaHelper, CalendarHelper
+      /firebase/          → FirestoreManager, FCMService
+      /network/           → ApiClient, DTOs
+    /src/main/res/
+      /layout/            → XMLs de layouts
+      /drawable/          → bg_*, ic_*, selector_*
+      /values/            → colors.xml, strings.xml, dimens.xml, themes.xml
+  /specs                  → Especificaciones Spec Kit (.md), organizadas por feature
+  /docs                   → Documentación viva (arquitectura, modelo de datos)
+  README.md               → Instrucciones de build, permisos requeridos, notas
+
+Notas sobre el prototipo:
+- El directorio launcher-demo/ del repositorio de arquitectura es solo una demo
+  de concepto. No copiar código de launcher-demo/ directamente al repositorio
+  definitivo sin revisión; puede usarse como referencia de estructura y patrones.
+
+════════════════════════════════════════════════════════════════════════════════
+SECCIÓN 7 — TESTING
+════════════════════════════════════════════════════════════════════════════════
+
+- Dispositivos físicos obligatorios para TODO lo que dependa de:
+    AccessibilityService, UsageStatsManager, SYSTEM_ALERT_WINDOW, AlarmManager
+    exacto, CalendarContract, ForegroundService.
+  Los emuladores no reproducen fielmente estos comportamientos.
+- Probar en al menos 2 marcas de fabricante distintas por las capas de
+  personalización del sistema: Samsung y Xiaomi como mínimo (tienen launchers
+  propios y restricciones de background propias que afectan directamente al
+  motor de bloqueo y al ForegroundService).
+- Tests unitarios con JUnit para lógica de negocio pura (cálculo de minutos
+  disponibles, ratio de sesiones de foco, evaluación de nivel de bloqueo).
+- Tests de integración de Room: verificar que las migraciones no destruyen datos
+  y que las queries de agenda/uso retornan resultados correctos.
+- Test de idempotencia del sync de caché: sincronizar dos veces seguidas no
+  debe duplicar filas en ranking_cache ni challenges_cache.
+- No introducir frameworks de testing adicionales (Espresso, Mockito, etc.) sin
+  que exista una necesidad real documentada en la spec correspondiente.
+- Los tests de CalendarContract se hacen sobre un calendario de prueba creado
+  en el dispositivo físico de testing, nunca sobre el calendario personal del
+  desarrollador.
+
+════════════════════════════════════════════════════════════════════════════════
+SECCIÓN 8 — CÓMO TRABAJAN LOS AGENTES DE IA BAJO SPEC KIT EN ESTE REPOSITORIO
+════════════════════════════════════════════════════════════════════════════════
+
+PRIORIDAD ABSOLUTA
+Esta Constitución tiene prioridad sobre cualquier pedido puntual que la
+contradiga. Si hay conflicto, el agente debe señalarlo ANTES de proceder y
+esperar confirmación explícita del equipo.
+
+FLUJO OBLIGATORIO PARA FEATURES NO TRIVIALES
+  /constitution → /specify → /clarify → /plan → (Constitution Check) → /tasks
+  → /implement
+
+No se implementa lógica de negocio nueva sin spec y plan previos.
+
+DECISIONES CERRADAS (no se pueden reabrir sin pedido escrito del equipo)
+- Solo Android, sin iOS.
+- Java nativo exclusivamente. Sin Kotlin, sin Compose, sin Flutter.
+- Gradle Groovy DSL (no Kotlin DSL).
+- CalendarContract del sistema (no base de datos de calendario propia).
+- Room 2.6.x para todo lo que sea persistencia local de negocio.
+- ForegroundService obligatorio para el motor de bloqueo.
+- Pase de emergencia: validación SIEMPRE en servidor, one-shot, sin lógica
+  local de conteo.
+- APK directo, sin Google Play Store.
+- Política de privacidad con consentimiento explícito obligatoria en onboarding.
+
+REGLAS PARA CADA SPEC
+- Declarar a qué sub-paquete pertenece (.ui, .service, .db, etc.).
+- Declarar explícitamente su comportamiento offline (funciona sin internet /
+  requiere internet / degrada a caché).
+- Si toca el modelo de datos de Room: actualizar el documento de modelo de
+  datos en /docs como parte del mismo cambio, no después.
+- Si requiere un permiso especial: incluir la estrategia de verificación y el
+  flujo de UX ante rechazo del permiso.
+
+CONVENCIONES DE CÓDIGO
+El agente DEBE seguir las convenciones de la Sección 3. No puede imponer un
+estilo diferente por ser "más idiomático" o "más moderno". Si el equipo decide
+cambiar una convención, se enmienda esta Constitución primero.
+
+════════════════════════════════════════════════════════════════════════════════
+SECCIÓN 9 — GOBERNANZA DE LA CONSTITUCIÓN
+════════════════════════════════════════════════════════════════════════════════
+
+Versión actual: 2.0.0
+Fecha de ratificación: 18 de agosto de 2026
+Última modificación: 18 de agosto de 2026
+Equipo ratificante: Equipo de 8 integrantes — TP Final Arquitectura de Software,
+                    Instituto Politécnico Modelo.
+
+VERSIONADO SEMÁNTICO
+- MAJOR: cambio de decisión cerrada (ej. cambiar de Java a Kotlin, de
+  CalendarContract a Room propio para calendario).
+- MINOR: nueva sección, nueva regla que agrega restricción sin contradecir
+  las existentes, nueva convención.
+- PATCH: corrección de redacción, aclaración sin cambio de intención.
+
+PROCESO DE ENMIENDA
+1. Un integrante propone la enmienda por escrito (documento en /specs o issue
+   en el repositorio), explicando la razón del cambio.
+2. Al menos 2 integrantes deben aprobar explícitamente.
+3. El agente de IA actualiza esta Constitución y bumps la versión.
+4. El cambio se registra en el historial de commits con el mensaje:
+   "constitution(vX.Y.Z): [descripción del cambio]"
+
+HISTORIAL DE VERSIONES
+  1.0.0 — Versión inicial (prototipo launcher-demo, sin respuestas del equipo)
+  2.0.0 — Versión ratificada: integración CalendarContract del sistema,
+           repositorio Android independiente, Java exclusivo confirmado,
+           pase de emergencia one-shot sin lógica local, política de privacidad
+           obligatoria, sin separación en versiones v1/v2 (desarrollo único
+           al producto completo).
