@@ -1,0 +1,58 @@
+Flujo de notificaciones, de punta a punta
+Modelo de notificaciones → Cola (RabbitMQ) → Módulo de eventos → FCM (Google) → Google Play Services del celu → tu app → notificación en pantalla
+1. Modelo de notificaciones (el que decide)
+
+Decide qué avisar, a quién y cuándo. Por ejemplo: "Benja llevó 40 min en Instagram, mandale aviso nivel Insistente", "alguien te pasó en el ranking" o "arranca un desafío". Este módulo no envía nada al celular. Solo arma un mensaje interno y lo publica en la cola, algo así:
+
+json
+{ "userId": "abc123", "tipo": "BLOQUEO_NIVEL_2", "titulo": "...", "cuerpo": "...", "prioridad": "alta" }
+2. Cola de mensajes (RabbitMQ)
+
+Funciona como un buzón entre quien decide y quien envía. Sirve para:
+
+Desacoplar: si FCM se cae o tarda, el modelo no se entera ni se traba.
+Absorber picos: si 500 usuarios disparan avisos a la vez, se encolan y se procesan de a poco.
+Reintentos: si el envío falla, el mensaje no se pierde. Vuelve a la cola o va a una dead-letter queue para revisarlo.
+Confirmación (ack): el mensaje solo se borra de la cola cuando el consumidor confirma que lo procesó.
+3. Módulo de eventos (el que envía)
+
+Es un consumidor (worker) que escucha la cola. Cuando llega un mensaje, hace este trabajo:
+
+Busca el token FCM del usuario en Firestore. Cada instalación de la app tiene un token único, que es la "dirección" del celular. Un usuario puede tener varios (celu y tablet).
+Aplica reglas: preferencias del usuario, no molestar, límite de avisos por hora, evitar duplicados.
+Arma el mensaje FCM con el formato que espera Google.
+Lo envía a FCM usando el Firebase Admin SDK (en Java, dentro del backend). Se autentica con una service account, una credencial privada de tu proyecto Firebase que nunca va en la app.
+Maneja el resultado:
+Éxito → ack a la cola.
+Error temporal → reintenta.
+Token inválido (UNREGISTERED, por ejemplo si desinstaló la app) → borra ese token de Firestore.
+
+En resumen, es el despachador: traduce "un aviso lógico" en "un push real dirigido a un dispositivo concreto".
+
+4. FCM (Firebase Cloud Messaging)
+
+Es el servicio de Google que entrega los push. No lo armás vos: lo usás. Funciona así:
+
+Todo celular Android con Google Play Services mantiene una sola conexión persistente con los servidores de Google, compartida por todas las apps.
+Cuando le mandás un mensaje a un token, FCM lo enrutea a esa conexión y lo entrega al dispositivo. Si el celu está apagado o sin internet, lo guarda y lo entrega cuando vuelve (hasta el TTL que definas).
+Hay dos tipos de mensaje:
+Notification: si la app está en segundo plano, el sistema muestra la notificación solo, sin ejecutar tu código.
+Data: siempre llega a tu código, y vos decidís qué hacer.
+Para tu app conviene data messages con prioridad alta, porque necesitás lógica propia (por ejemplo, abrir la pantalla de bloqueo correcta o respetar el nivel del bloqueo).
+5. Llegada a tu celular
+
+Google Play Services recibe el mensaje y despierta a tu app. En la app tenés que tener:
+
+Un FirebaseMessagingService con dos métodos:
+onNewToken(token): se llama cuando se genera o cambia el token. Ahí lo mandás a Firestore o a tu API, asociado al uid. También conviene obtenerlo con FirebaseMessaging.getInstance().getToken() al iniciar sesión.
+onMessageReceived(message): se llama cuando llega un data message. Ahí armás y mostrás la notificación.
+Un NotificationChannel: obligatorio desde Android 8, y tu minSdk es 26. Podés crear un canal por tipo (bloqueos, ranking, recordatorios).
+Permiso POST_NOTIFICATIONS: desde Android 13 hay que pedirlo en runtime. Con target 34 es indispensable, si no las notificaciones no aparecen.
+NotificationCompat.Builder para construir la notificación, con un PendingIntent para que al tocarla abra la pantalla correcta.
+Cosas a tener en cuenta
+Emulador: usá una imagen con Google Play, si no FCM no funciona.
+App forzada a cerrar (Force stop desde Ajustes): Android no entrega mensajes hasta que el usuario la abra otra vez. Al ser launcher, esto te afecta menos.
+Ahorro de batería (Doze): por eso conviene la prioridad high en los avisos urgentes.
+Notificaciones grupales: para "desafío nuevo en el grupo X" podés usar topics de FCM (subscribeToTopic("group_X")) y mandar un solo mensaje al topic, en vez de uno por miembro.
+Diagrama vs. stack: tu diagrama dice Flutter. Si van con Java nativo, todo el lado Android de arriba aplica tal cual (FirebaseMessagingService en Java). En Flutter sería el paquete firebase_messaging, con el mismo concepto.
+Para probar solo la parte de FCM: en tu demo de Firebase podés mandar un push de prueba desde la consola (Messaging → nueva campaña) a un token, antes de armar la cola y el módulo de eventos.
